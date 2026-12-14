@@ -303,3 +303,6 @@ debug = 1
 # enum check aborts on them (release builds never had the check).
 [profile.dev.package.sciter-rs]
 debug-assertions = false
+
+[patch."https://github.com/rustdesk-org/hwcodec"]
+hwcodec = { path = "vendor/hwcodec" }

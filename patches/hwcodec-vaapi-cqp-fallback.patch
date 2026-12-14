@@ -1,0 +1,56 @@
+diff --git a/cpp/ffmpeg_ram/ffmpeg_ram_encode.cpp b/cpp/ffmpeg_ram/ffmpeg_ram_encode.cpp
+index 700cab0..43b7644 100644
+--- a/cpp/ffmpeg_ram/ffmpeg_ram_encode.cpp
++++ b/cpp/ffmpeg_ram/ffmpeg_ram_encode.cpp
+@@ -251,9 +251,48 @@ public:
+     }
+ 
+     if ((ret = avcodec_open2(c_, codec, NULL)) < 0) {
+-      LOG_ERROR(std::string("avcodec_open2 failed, ret = ") + av_err2str(ret) +
+-                ", name: " + name_);
+-      return false;
++      // Some VAAPI drivers (Intel VAEntrypointEncSliceLP) only accept VA_RC_CQP,
++      // while hwcodec leaves rc_mode unset and ffmpeg defaults to CBR/VBR.
++      // Recreate AVCodecContext on failure because avcodec_open2 leaves it unopenable.
++      if (name_.find("vaapi") != std::string::npos) {
++        LOG_WARN(std::string("avcodec_open2 failed (") + av_err2str(ret) + ") for " +
++                 name_ + ", retry with rc_mode=cqp");
++        AVBufferRef *saved_hw_frames_ctx =
++            (hw_frame_ && hw_frame_->hw_frames_ctx)
++                ? av_buffer_ref(hw_frame_->hw_frames_ctx)
++                : NULL;
++        avcodec_free_context(&c_);
++        c_ = avcodec_alloc_context3(codec);
++        if (c_) {
++          c_->hw_frames_ctx = saved_hw_frames_ctx;
++          c_->width = width_;
++          c_->height = height_;
++          c_->pix_fmt =
++              hw_pixfmt_ != AV_PIX_FMT_NONE ? hw_pixfmt_ : (AVPixelFormat)pixfmt_;
++          c_->sw_pix_fmt = (AVPixelFormat)pixfmt_;
++          util_encode::set_av_codec_ctx(c_, name_, kbs_, gop_, fps_);
++          util_encode::set_lantency_free(c_->priv_data, name_);
++          util_encode::set_rate_control(c_, name_, rc_, q_);
++          util_encode::set_gpu(c_->priv_data, name_, gpu_);
++          util_encode::force_hw(c_->priv_data, name_);
++          util_encode::set_others(c_->priv_data, name_);
++          c_->bit_rate = 0;
++          c_->rc_max_rate = 0;
++          c_->rc_buffer_size = 0;
++          if (av_opt_set(c_->priv_data, "rc_mode", "CQP", 0) >= 0) {
++            int qp = q_ > 0 ? q_ : 23;
++            av_opt_set_int(c_->priv_data, "qp", qp, 0);
++            ret = avcodec_open2(c_, codec, NULL);
++          }
++        } else if (saved_hw_frames_ctx) {
++          av_buffer_unref(&saved_hw_frames_ctx);
++        }
++      }
++      if (ret < 0) {
++        LOG_ERROR(std::string("avcodec_open2 failed, ret = ") + av_err2str(ret) +
++                  ", name: " + name_);
++        return false;
++      }
+     }
+ 
+     if (ffmpeg_ram_get_linesize_offset_length(pixfmt_, width_, height_, align_,
